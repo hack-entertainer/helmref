@@ -16,6 +16,7 @@ define('DISABLE_WP_CRON', true);
 define('WP_HTTP_BLOCK_EXTERNAL', true);
 foreach ($settings['salts'] as $key => $value) define($key, $value);
 $table_prefix = 'wp_';
+$GLOBALS['wp_filter']['pre_option_show_avatars'][10][] = ['function' => static fn() => 0, 'accepted_args' => 0];
 $GLOBALS['wp_filter']['pre_wp_mail'][10][] = ['function' => static fn() => true, 'accepted_args' => 0];
 if (!defined('ABSPATH')) define('ABSPATH', __DIR__ . '/wordpress/');
 require_once ABSPATH . 'wp-settings.php';
