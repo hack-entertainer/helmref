@@ -81,7 +81,9 @@ def checked_archive(path, expected_digest):
     with ZipFile(io.BytesIO(data)) as archive:
         manifest = json.loads(archive.read(f"{PLUGIN}/release.json"))
     revision = manifest.get("revision", "")
-    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+    object_format = git("rev-parse", "--show-object-format").decode().strip()
+    length = {"sha1": 40, "sha256": 64}[object_format]
+    if not re.fullmatch(rf"[0-9a-f]{{{length}}}", revision):
         raise ValueError("Artifact has no valid source revision.")
     known_manifest, expected = canonical_archive(revision)
     if data != expected:
