@@ -320,6 +320,7 @@ def start(directory, settings):
     try:
         process = spawn(directory, "php", [
             "php", "-d", "display_errors=0", "-d", "post_max_size=32K",
+            "-d", "realpath_cache_size=0", "-d", "opcache.enable_cli=0",
             "-S", address.netloc, "-t", directory / "wordpress",
         ])
         def healthy():
