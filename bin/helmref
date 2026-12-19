@@ -321,7 +321,6 @@ def start(directory, settings):
     try:
         process = spawn(directory, "php", [
             "php", "-d", "display_errors=0", "-d", "post_max_size=32K",
-            "-d", "realpath_cache_size=0", "-d", "opcache.enable_cli=0",
             "-S", address.netloc, "-t", directory / "wordpress",
         ])
         def healthy():
@@ -341,6 +340,8 @@ def start(directory, settings):
 
 def release(directory, settings, args):
     manifest, data = checked_archive(args.artifact, args.digest)
+    if running(directory, "php") is None:
+        raise ValueError("Start the requested role before releasing code.")
     current = observe(settings)
     if args.target != settings["role"]:
         raise ValueError("Requested target identity does not match this role.")
@@ -351,7 +352,9 @@ def release(directory, settings, args):
     if args.command == "restore" and not (directory / "releases" / args.digest).is_dir():
         raise ValueError("This artifact is not retained in the selected role.")
     install_plugin(directory, data, args.digest)
-    after = observe(settings)
+    # PHP may retain the previous plugin path across requests. Recycle only HTTP.
+    stop_process(directory, "php")
+    after = start(directory, settings)
     if after["revision"] != manifest["revision"] or after["version"] != manifest["version"]:
         raise ValueError("Post-operation revision mismatch. Inspect status and select a recovery explicitly.")
     record = {

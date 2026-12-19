@@ -28,8 +28,8 @@ its observed B revision:
 ```
 
 Both commands verify the digest and the exact committed package bytes, inspect
-the running target and revision, switch only the plugin pointer, and verify
-health and identity afterward. The role's release journal records confirmed
+the running target and revision, switch only the plugin pointer, restart that
+role’s PHP HTTP process, and verify health and identity afterward. The role's release journal records confirmed
 results. A failed post-switch observation leaves the prior artifact available
 for explicit inspection and recovery. Site content and inquiries stay in the
 role's database.
