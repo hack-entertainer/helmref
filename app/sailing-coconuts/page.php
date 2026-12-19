@@ -29,7 +29,7 @@
     <?php endwhile; ?>
 </main>
 <footer class="sc-footer">
-    <div class="sc-wrap">Fictional training academy · <?php echo esc_html(HELMREF_TARGET); ?> reference instance · App <?php echo esc_html(sc_release()['version']); ?></div>
+    <div class="sc-wrap">Fictional training academy · Practice starts in Lion Town · <?php echo esc_html(HELMREF_TARGET); ?> reference instance · App <?php echo esc_html(sc_release()['version']); ?></div>
 </footer>
 <?php wp_footer(); ?>
 </body>
