@@ -1,0 +1,21 @@
+<?php
+$settings = json_decode(file_get_contents(__DIR__ . '/settings.json'), true, 512, JSON_THROW_ON_ERROR);
+define('DB_NAME', 'helmref');
+define('DB_USER', 'helmref');
+define('DB_PASSWORD', $settings['db_password']);
+define('DB_HOST', 'localhost:' . __DIR__ . '/mysql.sock');
+define('DB_CHARSET', 'utf8mb4');
+define('DB_COLLATE', '');
+define('WP_HOME', $settings['origin']);
+define('WP_SITEURL', $settings['origin']);
+define('HELMREF_TARGET', $settings['role']);
+define('WP_ENVIRONMENT_TYPE', $settings['role']);
+define('DISALLOW_FILE_EDIT', true);
+define('DISALLOW_FILE_MODS', true);
+define('DISABLE_WP_CRON', true);
+define('WP_HTTP_BLOCK_EXTERNAL', true);
+foreach ($settings['salts'] as $key => $value) define($key, $value);
+$table_prefix = 'wp_';
+$GLOBALS['wp_filter']['pre_wp_mail'][10][] = ['function' => static fn() => true, 'accepted_args' => 0];
+if (!defined('ABSPATH')) define('ABSPATH', __DIR__ . '/wordpress/');
+require_once ABSPATH . 'wp-settings.php';

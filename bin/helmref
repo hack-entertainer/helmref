@@ -1,0 +1,427 @@
+#!/usr/bin/env python3
+"""Standalone local runtime and code release commands for Sailing Coconuts."""
+
+import argparse
+import fcntl
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from urllib.parse import urlsplit
+from urllib.request import ProxyHandler, build_opener, urlopen
+from zipfile import ZIP_STORED, ZipFile, ZipInfo
+
+ROOT = Path(__file__).resolve().parents[1]
+PINS = json.loads((ROOT / "stack.json").read_text())
+STATE = Path(os.environ.get("HELMREF_STATE_DIR", ROOT / ".run")).resolve()
+CACHE = STATE / "stack"
+MYSQL = CACHE / PINS["mysql"]["directory"]
+ROLES = {"staging": 8091, "production": 8092}
+PLUGIN = "sailing-coconuts"
+SOURCE = f"app/{PLUGIN}/"
+STATUS_ROUTE = "/?rest_route=/sailing-coconuts/v1/status"
+LOCAL_HTTP = build_opener(ProxyHandler({}))
+
+
+def git(*args):
+    return subprocess.check_output(["git", "-C", ROOT, *args])
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def file_digest(path):
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def canonical_archive(revision):
+    revision = git("rev-parse", "--verify", f"{revision}^{{commit}}").decode().strip()
+    files = {}
+    for entry in git("ls-tree", "-rz", revision, "--", SOURCE).split(b"\0"):
+        if not entry:
+            continue
+        attributes, path = entry.decode().split("\t", 1)
+        if not attributes.startswith("100644 blob "):
+            raise ValueError("Release input must contain regular source files.")
+        files[path.removeprefix(SOURCE)] = git("show", f"{revision}:{path}")
+    version = files["version.txt"].decode().strip()
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version) or "release.json" in files:
+        raise ValueError("Invalid application version or generated manifest checked into source.")
+    manifest = {"revision": revision, "version": version}
+    files["release.json"] = (json.dumps(manifest, sort_keys=True) + "\n").encode()
+    buffer = io.BytesIO()
+    with ZipFile(buffer, "w") as archive:
+        for name in sorted(files):
+            info = ZipInfo(f"{PLUGIN}/{name}", (1980, 1, 1, 0, 0, 0))
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            info.compress_type = ZIP_STORED
+            archive.writestr(info, files[name])
+    return manifest, buffer.getvalue()
+
+
+def checked_archive(path, expected_digest):
+    data = path.read_bytes()
+    if digest(data) != expected_digest:
+        raise ValueError("Artifact digest mismatch.")
+    with ZipFile(io.BytesIO(data)) as archive:
+        manifest = json.loads(archive.read(f"{PLUGIN}/release.json"))
+    revision = manifest.get("revision", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("Artifact has no valid source revision.")
+    known_manifest, expected = canonical_archive(revision)
+    if data != expected:
+        raise ValueError("Artifact does not match committed source.")
+    return known_manifest, data
+
+
+def install_plugin(directory, data, identity):
+    releases = directory / "releases"
+    releases.mkdir(exist_ok=True)
+    destination = releases / identity
+    with ZipFile(io.BytesIO(data)) as archive:
+        if destination.exists():
+            for name in archive.namelist():
+                if (destination / name).read_bytes() != archive.read(name):
+                    raise ValueError("Previously extracted artifact content differs.")
+        else:
+            with tempfile.TemporaryDirectory(dir=releases) as temporary:
+                candidate = Path(temporary) / identity
+                archive.extractall(candidate)
+                candidate.rename(destination)
+    pointer = directory / "wordpress/wp-content/plugins" / PLUGIN
+    with tempfile.TemporaryDirectory(dir=pointer.parent) as temporary:
+        link = Path(temporary) / "new"
+        link.symlink_to(destination / PLUGIN, target_is_directory=True)
+        link.replace(pointer)
+
+
+def obtain_archive(pin):
+    cache_archive = CACHE / Path(urlsplit(pin["url"]).path).name
+    if not cache_archive.exists():
+        with tempfile.NamedTemporaryFile(dir=CACHE, delete=False) as temporary:
+            pending = Path(temporary.name)
+        try:
+            with urlopen(pin["url"], timeout=45) as response, pending.open("wb") as output:
+                shutil.copyfileobj(response, output)
+            if file_digest(pending) != pin["sha256"]:
+                raise ValueError("Pinned runtime download digest mismatch.")
+            pending.replace(cache_archive)
+        finally:
+            pending.unlink(missing_ok=True)
+    if file_digest(cache_archive) != pin["sha256"]:
+        raise ValueError(f"Pinned runtime cache digest mismatch: {cache_archive.name}")
+    return cache_archive
+
+
+def extract_runtime(archive, name, parent):
+    with tempfile.TemporaryDirectory(dir=parent) as temporary:
+        with tarfile.open(archive) as package:
+            package.extractall(temporary, filter="data")
+        (Path(temporary) / name).rename(parent / name)
+
+
+def mysql_env():
+    environment = os.environ.copy()
+    environment.pop("MYSQL_PWD", None)
+    compatibility = CACHE / "compat"
+    if compatibility.is_dir():
+        environment["LD_LIBRARY_PATH"] = str(compatibility)
+    return environment
+
+
+def ensure_stack():
+    if platform.system() != "Linux" or platform.machine() != "x86_64":
+        raise ValueError("This native runtime is pinned for Linux x86-64.")
+    php = subprocess.check_output(["php", "-r", 'echo PHP_VERSION, " ", (int) extension_loaded("mysqli");']).decode()
+    if php != PINS["php"] + " 1":
+        raise ValueError(f"Install PHP {PINS['php']} with mysqli; observed {php}.")
+    CACHE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (CACHE / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not MYSQL.exists():
+            pin = PINS["mysql"]
+            extract_runtime(obtain_archive(pin), pin["directory"], CACHE)
+        # Ubuntu 24.04 calls the same x86-64 libaio ABI libaio.so.1t64.
+        t64 = Path("/usr/lib/x86_64-linux-gnu/libaio.so.1t64")
+        soname = Path("/usr/lib/x86_64-linux-gnu/libaio.so.1")
+        if t64.is_file() and not soname.exists():
+            compatibility = CACHE / "compat"
+            compatibility.mkdir(exist_ok=True)
+            link = compatibility / "libaio.so.1"
+            if not link.is_symlink():
+                link.symlink_to(t64)
+        version = subprocess.check_output([MYSQL / "bin/mysqld", "--version"], env=mysql_env()).decode()
+        if f"Ver {PINS['mysql']['version']} " not in version:
+            raise ValueError("Pinned MySQL version differs.")
+        return obtain_archive(PINS["wordpress"])
+
+
+def process_start(pid):
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].strip().split()
+        return None if fields[0] == "Z" else fields[19]
+    except FileNotFoundError:
+        return None
+
+
+def running(directory, name):
+    path = directory / f"{name}.process"
+    if not path.exists():
+        return None
+    pid, stamp = json.loads(path.read_text())
+    return pid if process_start(pid) == stamp else None
+
+
+def spawn(directory, name, command, env=None):
+    with (directory / f"{name}.log").open("ab") as log:
+        process = subprocess.Popen(
+            command, cwd=directory, env=env, stdin=subprocess.DEVNULL,
+            stdout=log, stderr=log, start_new_session=True,
+        )
+    stamp = process_start(process.pid)
+    if stamp is None:
+        raise ValueError(f"{name} exited; see {name}.log.")
+    (directory / f"{name}.process").write_text(json.dumps([process.pid, stamp]))
+    return process
+
+
+def wait_until(check, description, process=None):
+    for _ in range(160):
+        if process is not None and process.poll() is not None:
+            break
+        if check():
+            return
+        time.sleep(0.1)
+    raise ValueError(f"{description} did not become ready; see the role logs.")
+
+
+def stop_process(directory, name):
+    pid = running(directory, name)
+    if pid:
+        os.kill(pid, signal.SIGTERM)
+        wait_until(lambda: running(directory, name) is None, f"{name} shutdown")
+    (directory / f"{name}.process").unlink(missing_ok=True)
+
+
+def mysql_command(directory, command="mysql"):
+    return [MYSQL / f"bin/{command}", "--no-defaults", f"--socket={directory / 'mysql.sock'}", "-uroot"]
+
+
+def start_db(directory):
+    if running(directory, "mysql"):
+        return False
+    if (directory / "mysql.sock").exists():
+        raise ValueError("Database socket exists without a tracked process; inspect before restarting.")
+    command = [
+        MYSQL / "bin/mysqld", "--no-defaults", f"--basedir={MYSQL}", f"--datadir={directory / 'data'}",
+        f"--socket={directory / 'mysql.sock'}", "--skip-networking", "--mysqlx=OFF",
+        "--skip-log-bin", "--secure-file-priv=NULL", f"--pid-file={directory / 'mysql.pid'}",
+    ]
+    process = spawn(directory, "mysql", command, mysql_env())
+    try:
+        wait_until(lambda: subprocess.run(
+            [*mysql_command(directory, "mysqladmin"), "ping"],
+            env=mysql_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        ).returncode == 0, "MySQL", process)
+    except Exception:
+        stop_process(directory, "mysql")
+        raise
+    return True
+
+
+def role_settings(directory, role):
+    settings = json.loads((directory / "settings.json").read_text())
+    if settings.get("role") != role or not re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", settings["origin"]):
+        raise ValueError("Local role configuration does not match the requested target.")
+    return settings
+
+
+def observe(settings):
+    with LOCAL_HTTP.open(settings["origin"] + STATUS_ROUTE, timeout=2) as response:
+        result = json.load(response)
+    if result.get("target") != settings["role"] or result.get("ok") is not True:
+        raise ValueError("Running application target or health does not match the request.")
+    return result
+
+
+def setup(directory, args):
+    if len(str(directory / "mysql.sock").encode()) >= 108:
+        raise ValueError("Use a shorter local state path for the MySQL Unix socket.")
+    manifest, data = checked_archive(args.artifact, args.digest)
+    word_press = ensure_stack()
+    settings_file = directory / "settings.json"
+    port = args.port or ROLES[args.role]
+    if not 1024 <= port <= 65535:
+        raise ValueError("Use a loopback HTTP port between 1024 and 65535.")
+    origin = f"http://127.0.0.1:{port}"
+    if settings_file.exists():
+        settings = role_settings(directory, args.role)
+        if settings["origin"] != origin:
+            raise ValueError("This role was already configured on a different port.")
+    else:
+        salt_names = ("AUTH", "SECURE_AUTH", "LOGGED_IN", "NONCE")
+        settings = {
+            "role": args.role, "origin": origin,
+            "db_password": secrets.token_hex(24), "admin_password": secrets.token_urlsafe(24),
+            "salts": {f"{name}_{kind}": secrets.token_hex(32) for name in salt_names for kind in ("KEY", "SALT")},
+        }
+        settings_file.write_text(json.dumps(settings))
+    core = directory / "wordpress"
+    if not core.exists():
+        extract_runtime(word_press, PINS["wordpress"]["directory"], directory)
+    shutil.copyfile(ROOT / "bin/wp-config.php", directory / "wp-config.php")
+    if not (core / "wp-content/plugins" / PLUGIN).is_symlink():
+        install_plugin(directory, data, args.digest)
+    if not (directory / "data").exists():
+        subprocess.run([
+            MYSQL / "bin/mysqld", "--no-defaults", f"--basedir={MYSQL}", "--initialize-insecure",
+            f"--datadir={directory / 'data'}", f"--log-error={directory / 'initialize.log'}",
+        ], env=mysql_env(), check=True)
+    started_db = start_db(directory)
+    try:
+        password = settings["db_password"]
+        if not re.fullmatch(r"[0-9a-f]{48}", password):
+            raise ValueError("Database configuration contains an unexpected password format.")
+        subprocess.run(mysql_command(directory), env=mysql_env(), check=True, text=True, input=(
+            "CREATE DATABASE IF NOT EXISTS helmref CHARACTER SET utf8mb4;"
+            f"CREATE USER IF NOT EXISTS 'helmref'@'localhost' IDENTIFIED BY '{password}';"
+            "GRANT ALL ON helmref.* TO 'helmref'@'localhost';"
+        ))
+        subprocess.run(["php", ROOT / "bin/provision.php", directory], check=True)
+        (directory / ".configured").touch()
+    finally:
+        if started_db:
+            stop_process(directory, "mysql")
+    print(f"{args.role} configured at {origin}; selected setup artifact {manifest['version']}.")
+
+
+def start(directory, settings):
+    if running(directory, "php"):
+        return observe(settings)
+    address = urlsplit(settings["origin"])
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", address.port))
+    started_db = start_db(directory)
+    try:
+        process = spawn(directory, "php", [
+            "php", "-d", "display_errors=0", "-d", "post_max_size=32K",
+            "-S", address.netloc, "-t", directory / "wordpress",
+        ])
+        def healthy():
+            try:
+                observe(settings)
+                return True
+            except OSError:
+                return False
+        wait_until(healthy, "WordPress", process)
+        return observe(settings)
+    except Exception:
+        stop_process(directory, "php")
+        if started_db:
+            stop_process(directory, "mysql")
+        raise
+
+
+def release(directory, settings, args):
+    manifest, data = checked_archive(args.artifact, args.digest)
+    current = observe(settings)
+    if args.target != settings["role"]:
+        raise ValueError("Requested target identity does not match this role.")
+    if args.expected != current["revision"]:
+        raise ValueError("Running revision does not match the expected revision.")
+    if manifest["revision"] == current["revision"]:
+        raise ValueError("Selected revision is already running.")
+    install_plugin(directory, data, args.digest)
+    after = observe(settings)
+    if after["revision"] != manifest["revision"] or after["version"] != manifest["version"]:
+        raise ValueError("Post-operation revision mismatch. Inspect status and select a recovery explicitly.")
+    record = {
+        "action": args.command, "target": args.role, "before": current["revision"],
+        "after": after["revision"], "sha256": args.digest, "version": after["version"], "ok": True,
+    }
+    with (directory / "releases.jsonl").open("a") as output:
+        output.write(json.dumps(record, sort_keys=True) + "\n")
+    return record
+
+
+def parser():
+    main = argparse.ArgumentParser(description=__doc__)
+    commands = main.add_subparsers(dest="command", required=True)
+    build = commands.add_parser("build")
+    build.add_argument("revision")
+    build.add_argument("--output", type=Path)
+    for name in ("setup", "start", "stop", "status", "credentials", "release", "restore"):
+        command = commands.add_parser(name)
+        command.add_argument("role", choices=ROLES)
+        if name in {"setup", "release", "restore"}:
+            command.add_argument("--artifact", type=Path, required=True)
+            command.add_argument("--digest", required=True)
+        if name == "setup":
+            command.add_argument("--port", type=int)
+        if name in {"release", "restore"}:
+            command.add_argument("--expected", required=True)
+            command.add_argument("--target", choices=ROLES, required=True)
+    return main
+
+
+def main():
+    args = parser().parse_args()
+    os.umask(0o077)
+    if args.command == "build":
+        manifest, data = canonical_archive(args.revision)
+        path = args.output or ROOT / ".artifacts" / (manifest["revision"] + ".zip")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        print(json.dumps(manifest | {"artifact": str(path), "sha256": digest(data)}, sort_keys=True))
+        return
+    directory = STATE / args.role
+    if args.command == "setup":
+        directory.mkdir(parents=True, exist_ok=True)
+    if not directory.is_dir():
+        raise ValueError("Set up this role first.")
+    with (directory / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.command == "setup":
+            setup(directory, args)
+            return
+        if args.command == "stop":
+            stop_process(directory, "php")
+            stop_process(directory, "mysql")
+            return
+        if not (directory / ".configured").is_file():
+            raise ValueError("Setup has not completed for this role.")
+        settings = role_settings(directory, args.role)
+        if args.command == "start":
+            result = start(directory, settings)
+        elif args.command == "credentials":
+            print(settings["origin"] + "/wp-login.php")
+            print("helmref-admin")
+            print(settings["admin_password"])
+            return
+        elif args.command == "status":
+            result = observe(settings)
+        else:
+            result = release(directory, settings, args)
+        print(json.dumps(result, sort_keys=True))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, subprocess.CalledProcessError, KeyError) as error:
+        sys.exit(f"Helmref: {error}")

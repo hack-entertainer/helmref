@@ -1,0 +1,9 @@
+/.run/
+/.artifacts/
+/__pycache__/
+**/__pycache__/
+.env
+.env.*
+*.sqlite*
+*.sql
+*.log

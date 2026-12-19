@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+python3 -c 'from pathlib import Path; compile(Path("bin/helmref").read_text(), "bin/helmref", "exec")'
+for source in bin/*.php app/sailing-coconuts/*.php; do
+    php -l "$source"
+done
+git diff --check
