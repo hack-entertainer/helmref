@@ -6,16 +6,17 @@ runtime configuration, database, artifacts, and release commands.
 
 ## Start locally
 
-Use Linux x86-64, Python 3.12+, Git, PHP 8.5.13 with mysqli, and the native
-libaio and libnuma libraries. Runtime archives for WordPress 7.2 and MySQL 8.4.13
+Use Linux x86-64, Python 3.12+, Git with SHA-256 repository support (verified
+with Git 2.43), PHP 8.5.13 with mysqli, and the native libaio and libnuma libraries. Runtime archives for WordPress 7.2 and MySQL 8.4.13
 are downloaded and verified on initial setup. MySQL uses private Unix sockets
 and HTTP binds to IPv4 loopback.
 
-Build from a committed revision and copy the printed digest:
+Build an artifact from the checked-out commit, then set up and start either role.
 
 ```sh
 ./bin/helmref build HEAD --output .artifacts/current.zip
-./bin/helmref setup staging --artifact .artifacts/current.zip --digest DIGEST
+digest=$(sha256sum .artifacts/current.zip | cut -d ' ' -f1)
+./bin/helmref setup staging --artifact .artifacts/current.zip --digest "$digest"
 ./bin/helmref start staging
 ./bin/helmref stop staging
 ```
@@ -33,3 +34,5 @@ to view that role’s generated editor login locally. Edit the site in
 recent submissions in **Tools → Training inquiries**. No outbound mail is sent.
 
 [Release and recovery](docs/releases.md)
+
+[Phase 7 verification and release identities](docs/verification.md)

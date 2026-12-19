@@ -2,8 +2,8 @@
 
 The standalone application and local lifecycle passed on December 18, 2026
 EST (December 19 UTC). Runtime source: `a8c0f89418238afb891e3ac888df1ce02645990a`.
-The verification checkout came from the separate Helmref draft history.
-GitHub publication and cross-repository closure require the approved origin.
+The initial verification checkout came from the separate SHA-1 draft history.
+The publication verification below records the remote-format releases.
 
 ## Revisions and artifacts
 
@@ -51,3 +51,34 @@ preflight was adjusted for prompt restart after an earlier connection closed.
 
 This run qualified the local WordPress reference roles. Hosted infrastructure,
 public ingress, email delivery and Helm integration were outside its scope.
+
+## Publication verification
+
+The approved `hack-entertainer/helmref` origin advertised Git SHA-256 and an
+unborn `main` branch. The SHA-1 draft remains at
+`78b5102bdb89d562b0259450b5cf0a31775f3fe0`. Exporting and importing its seven
+commits retained every file byte, mode, author and committer identity,
+timestamp and message. Its converted tip is
+`dd1fd41393ef597264fac125ff8c8d19d6163618c66c85459102d5ba3f54c6af`.
+The follow-up runtime change recognizes the native commit ID length for
+each supported Git object format.
+
+| Release | Published-history source revision | Artifact SHA-256 |
+| --- | --- | --- |
+| A · 1.0.0 | `890cef46fbb49392a3e398a00aa036bf7a0f5f97a0604e47036f03ab4f86f3fb` | `b9c91687e40ff05263049a08ea1f6f1b213558c85c24e78be458355b8f04cd92` |
+| B · 1.1.0 | `5afe392342e27c9338eb59f959637de40af0cff02b9958b1b717e7521d84392b` | `5ea2d628ea4e80c4a7ed4af90332a343bd9c470c81485ab9e08772b409ebf33b` |
+
+On December 19, 2026 UTC a fresh SHA-256 clone at runtime revision
+`93b6cb075359b0cdbb343d04adfbc6f3ddcc94469ff086f764f903386adecf22`
+passed `./bin/check`. Two `./bin/helmref build` invocations per release
+produced byte-identical ZIPs under `cmp`. The ZIP digests differ from the
+original because the build manifest contains the source revision.
+
+The standalone lifecycle passed again against newly created local role
+databases. Chrome 159.0.8154.112 verified all five pages at 1280 and 390 px,
+valid and invalid forms, the WordPress editor and authenticated lead readback.
+Wrong-role, wrong-digest and stale-revision inputs failed. Staging and
+production received the exact same B artifact, then the production role
+restored A. The newer page and lead rows were identical after restore and
+restart, and staging stayed on B. No uncaught browser exceptions were
+observed. Both test instances were stopped after verification.
