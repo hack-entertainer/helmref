@@ -18,7 +18,7 @@ Verify the site and the new application version. Promote the same B artifact
 to the production role in a separate command with that role's observed revision
 and `--target production`. Check each role independently.
 
-For code-only recovery, select retained A and explicitly name the same role and
+For code-only recovery, select A from the role's retained releases and explicitly name the same role and
 its observed B revision:
 
 ```sh

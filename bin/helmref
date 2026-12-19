@@ -315,6 +315,7 @@ def start(directory, settings):
         return observe(settings)
     address = urlsplit(settings["origin"])
     with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         probe.bind(("127.0.0.1", address.port))
     started_db = start_db(directory)
     try:
@@ -347,6 +348,8 @@ def release(directory, settings, args):
         raise ValueError("Running revision does not match the expected revision.")
     if manifest["revision"] == current["revision"]:
         raise ValueError("Selected revision is already running.")
+    if args.command == "restore" and not (directory / "releases" / args.digest).is_dir():
+        raise ValueError("This artifact is not retained in the selected role.")
     install_plugin(directory, data, args.digest)
     after = observe(settings)
     if after["revision"] != manifest["revision"] or after["version"] != manifest["version"]:
